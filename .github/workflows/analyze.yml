@@ -95,7 +95,7 @@ jobs:
           set -uo pipefail
           npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" > /dev/null
           out=$(claude -p "Reply with OK." --model haiku --max-turns 1 --output-format json \
-            --restricted --permission-mode dontAsk --strict-mcp-config < /dev/null)
+            --restricted --permission-mode dontAsk --strict-mcp-config < /dev/null) || true
           if ! jq -e '.is_error == false' <<< "$out" > /dev/null 2>&1; then
             msg=$(jq -r '"API \(.api_error_status // "?"): \(.result // "" | .[:200])"' <<< "$out" 2>/dev/null || printf '%s' "$out" | tail -c 200)
             echo "::error::Claude login check failed ($msg). Captures stay in inbox/; renew CLAUDE_CODE_OAUTH_TOKEN and push again."
