@@ -81,6 +81,28 @@ jobs:
           echo "items=$items" >> "$GITHUB_OUTPUT"
           echo "$items" | jq -r '.[] | "\(.id)  \(.url // ("ERROR: " + .error))"'
 
+      # Fail fast on a dead token: otherwise every item clones, installs Claude Code, gets a 401
+      # and lands in inbox/failed/. A failed plan skips analyze and publish, so the captures stay
+      # in inbox/ and the next push retries them. One tool-less haiku turn; nothing here reads
+      # model output except is_error.
+      - name: Check Claude login
+        if: steps.list.outputs.items != '[]'
+        working-directory: ${{ runner.temp }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          DISABLE_AUTOUPDATER: '1'
+        run: |
+          set -uo pipefail
+          npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" > /dev/null
+          out=$(claude -p "Reply with OK." --model haiku --max-turns 1 --output-format json \
+            --restricted --permission-mode dontAsk --strict-mcp-config < /dev/null)
+          if ! jq -e '.is_error == false' <<< "$out" > /dev/null 2>&1; then
+            msg=$(jq -r '"API \(.api_error_status // "?"): \(.result // "" | .[:200])"' <<< "$out" 2>/dev/null || printf '%s' "$out" | tail -c 200)
+            echo "::error::Claude login check failed ($msg). Captures stay in inbox/; renew CLAUDE_CODE_OAUTH_TOKEN and push again."
+            exit 1
+          fi
+          echo "Claude login OK"
+
   analyze:
     needs: plan
     if: needs.plan.outputs.items != '[]'
@@ -88,7 +110,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 3
       matrix:
         item: ${{ fromJSON(needs.plan.outputs.items) }}
     steps:
@@ -282,7 +304,10 @@ jobs:
           if [ -n "$extra" ]; then
             python3 "$S/status.py" "$STAGE/status.json" --status failed --error "unexpected files in out: $(echo "$extra" | head -5 | tr '\n' ' ')" "${common[@]}"
           elif ! errs=$(python3 "$S/validate.py" summary "$OUT/summary.json" "${TAXARG[@]}"); then
-            python3 "$S/status.py" "$STAGE/status.json" --status failed --error "summary: $(echo "$errs" | head -5 | tr '\n' ' ')" "${common[@]}"
+            # An API error (401, 429, ...) is the real cause of a missing summary; its text comes
+            # from the CLI, not the model, so it is safe to record.
+            cerr=$(jq -r 'select(.result.api_error_status != null) | "claude: API \(.result.api_error_status) \(.result.result_text // "" | .[:200])"' "$STAGE/run.json" 2>/dev/null)
+            python3 "$S/status.py" "$STAGE/status.json" --status failed --error "${cerr:-summary: $(echo "$errs" | head -5 | tr '\n' ' ')}" "${common[@]}"
           else
             cp "$OUT/summary.json" "$STAGE/summary.json"
             diagram=()

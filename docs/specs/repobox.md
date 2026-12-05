@@ -163,6 +163,7 @@ stack: [TypeScript, Node.js]
 
 ### 步驟（每筆收藏各自捕捉錯誤，一筆失敗不影響其他筆）
 
+0. **登入預檢（fork，2026-12-05）：** inbox 有待處理檔時，plan job 先用 haiku 跑一次不給工具的單回合 `claude -p`。token 失效就讓 plan 失敗、跳過分析與寫回，收藏留在 `inbox/`，換好 token 再推一次就會重跑，不用從 `failed/` 手動搬回來。之前 token 被撤銷時，每筆都要先 clone、裝 CLI，最後 401 才被搬進 `failed/`。分析 job 最多同時跑 3 筆（原本是 1）；每週精選一次 5–10 筆，原本要 16–17 分鐘。
 1. **解析與查詢（腳本）：** 驗證收藏檔（`v`、網址、`captured_at`），呼叫 GitHub API 取得正式名稱、`repo_id`、metadata（自動跟隨改名轉址），只收公開 repo。以 `repo_id` 找既有條目；已經收過的（且不是強制重分析）只記 sighting，不跑 Claude。任何失敗都寫成 `failed` 狀態，交給寫回 job 搬到 `failed/`。
 2. **分析（Claude Code，用訂閱）：**
    - 由腳本先對目標 repo 做淺層 clone。Claude 不發任何網路請求、不掛任何 MCP server。
@@ -170,6 +171,7 @@ stack: [TypeScript, Node.js]
    - 輸出 `out/summary.json`：`tagline`（4–20 字白話副標，卡片的大字）、`intro`（30–300 字白話介紹）、`examples`（1–2 個使用情境、每個 10–120 字）、`requirements`（1–4 行使用門檻、每行 2–100 字）、`summary`（20–600 字、含中文）、`category`（taxonomy 之一）、`tags`（≤5，小寫）、`stack`（1–8 項）、`highlights`（2–3 句、每句 10–120 字、含中文）。限制寫在提示詞裡。
    - 輸出 `out/diagram.svg`：照 arch-blueprint 畫，提示詞要求跳過確認步、改為檢查每個節點都對應到實際路徑。
    - 修正迴圈：Claude 沒有 shell。summary 不合格 → 把驗證錯誤交回同一個對話（`--resume`）修一次；`check.py` 不過 → 把錯誤交回修，最多 2 輪。
+   - 沒產出 summary 而 Claude 回報 API 錯誤（401、429 等）時，失敗原因記成 `claude: API <狀態碼> <CLI 訊息>`，不再只寫「讀不到 summary.json」。這段文字由 CLI 產生，不是模型輸出。
 3. **驗證與寫回（腳本，獨立 job）：**
    - 分析 job 先驗一次：`out/` 只能有那兩個檔；summary 過 schema；SVG 過 `check.py` 與元素／屬性白名單，不過就省略架構圖、其他照寫。
    - 寫回 job **不信任** artifact，全部重驗：id 格式、路徑必須在 `library/` 內、`status.repo_id == meta.id`、既有條目的 `repo_id` 必須相符、summary 與 SVG 再驗一次。任何一項不過 → 該筆降級為失敗，不影響同批其他筆。收藏內容一律從 repo 自己的 `inbox/<id>.json` 讀，不從 artifact 讀。
